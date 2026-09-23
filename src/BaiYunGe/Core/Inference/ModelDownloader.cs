@@ -241,6 +241,8 @@ public sealed class ModelDownloader : IDisposable
         {
             var buffer = new byte[1024 * 1024];
             var total = existingLength;
+            var lastReportBytes = total;
+            var lastReportTicks = DateTime.UtcNow.Ticks;
             while (true)
             {
                 int read;
@@ -264,7 +266,18 @@ public sealed class ModelDownloader : IDisposable
 
                 await target.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
                 total += read;
-                Report(file.Name, total, file.ExpectedSize, source, progress);
+
+                // 节流：每 500ms 或每 16MB 报告一次进度，避免高频 Report 投递积累 UI Dispatcher 队列
+                // （否则下载下一个文件时，上一个文件的残留进度会重复显示在进度条上）。
+                var nowTicks = DateTime.UtcNow.Ticks;
+                if (total == file.ExpectedSize ||
+                    total - lastReportBytes >= 16 * 1024 * 1024 ||
+                    nowTicks - lastReportTicks >= TimeSpan.TicksPerMillisecond * 500)
+                {
+                    Report(file.Name, total, file.ExpectedSize, source, progress);
+                    lastReportBytes = total;
+                    lastReportTicks = nowTicks;
+                }
             }
 
             await target.FlushAsync(cancellationToken).ConfigureAwait(false);

@@ -39,6 +39,15 @@ public partial class MainWindow : Window
     private ComboBox? _modeCombo;
     private CheckBox? _dictEnabled;
     private ListView? _dictList;
+    private TextBox? _dictAliasBox;
+    private TextBox? _dictTargetBox;
+    private Button? _voiceRecordButton;
+    private Button? _voiceStopButton;
+    private TextBlock? _voiceStatus;
+    private AudioCaptureService? _voiceCapture;
+    private string? _voiceTempWav;
+    private DictionaryEntry? _editingEntry;
+    private ListView? _reverseList;
     private TextBox? _modelDirBox;
     private ProgressBar? _modelProgress;
     private TextBlock? _modelStatus;
@@ -294,204 +303,285 @@ public partial class MainWindow : Window
         _dictEnabled.Unchecked += (_, _) => { _settings.DictionaryEnabled = false; Save(); };
         panel.Children.Add(_dictEnabled);
 
-        _dictList = new ListView { Height = 220, Margin = new Thickness(0, 10, 0, 0) };
+        _dictList = new ListView { Height = 150, Margin = new Thickness(0, 10, 0, 0) };
         var gridView = new GridView();
-        gridView.Columns.Add(new GridViewColumn { Header = _text.Get("Dict.Alias"), Width = 150, DisplayMemberBinding = new System.Windows.Data.Binding("Alias") });
-        gridView.Columns.Add(new GridViewColumn { Header = _text.Get("Dict.Target"), Width = 220, DisplayMemberBinding = new System.Windows.Data.Binding("Target") });
+        gridView.Columns.Add(new GridViewColumn { Header = _text.Get("Dict.Alias"), Width = 130, DisplayMemberBinding = new System.Windows.Data.Binding("Alias") });
+        gridView.Columns.Add(new GridViewColumn { Header = _text.Get("Dict.Target"), Width = 180, DisplayMemberBinding = new System.Windows.Data.Binding("Target") });
         _dictList.View = gridView;
         RefreshDictList();
         panel.Children.Add(_dictList);
 
-        var recordButton = new Button { Content = _text.Get("Dict.RecordAdd"), Margin = new Thickness(0, 4, 0, 0) };
-        recordButton.Click += async (_, _) => await RecordAndAddWordAsync();
-        panel.Children.Add(recordButton);
+        // 内嵌录音录入（无弹窗）：输入框 + 开始/结束录音 + 状态。
+        panel.Children.Add(Label(_text.Get("Dict.Alias")));
+        _dictAliasBox = new TextBox { Margin = new Thickness(0, 4, 0, 0) };
+        panel.Children.Add(_dictAliasBox);
+        panel.Children.Add(Label(_text.Get("Dict.Target")));
+        _dictTargetBox = new TextBox { Margin = new Thickness(0, 4, 0, 0) };
+        panel.Children.Add(_dictTargetBox);
 
-        var removeButton = new Button { Content = _text.Get("Dict.Remove") };
+        var recordRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 10, 0, 0) };
+        _voiceRecordButton = new Button { Content = _text.Get("Dict.StartRecord"), Width = 130, Margin = new Thickness(0, 0, 8, 0) };
+        _voiceStopButton = new Button { Content = _text.Get("Dict.StopRecord"), Width = 130, IsEnabled = false };
+        _voiceRecordButton.Click += (_, _) => StartVoiceRecording();
+        _voiceStopButton.Click += async (_, _) => await StopVoiceRecordingAsync();
+        recordRow.Children.Add(_voiceRecordButton);
+        recordRow.Children.Add(_voiceStopButton);
+        panel.Children.Add(recordRow);
+
+        _voiceStatus = new TextBlock { Margin = new Thickness(0, 8, 0, 0), TextWrapping = TextWrapping.Wrap };
+        panel.Children.Add(_voiceStatus);
+
+        var actionRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
+        var editButton = new Button { Content = _text.Get("Dict.Edit"), Width = 110, Margin = new Thickness(0, 0, 8, 0) };
+        var removeButton = new Button { Content = _text.Get("Dict.Remove"), Width = 110 };
+        editButton.Click += (_, _) => BeginEditSelected();
         removeButton.Click += (_, _) =>
         {
             if (_dictList.SelectedItem is DictionaryEntry entry)
             {
                 _settings.Dictionary.Remove(entry);
+                DeleteVoiceTemplate(entry.VoicePath);
                 RefreshDictList();
                 Save();
             }
         };
-        panel.Children.Add(removeButton);
+        actionRow.Children.Add(editButton);
+        actionRow.Children.Add(removeButton);
+        panel.Children.Add(actionRow);
+
+        // 反向词典（禁止词黑名单）。
+        panel.Children.Add(new TextBlock
+        {
+            Text = _text.Get("Dict.ReverseTitle"),
+            FontWeight = FontWeights.SemiBold,
+            Margin = new Thickness(0, 16, 0, 0)
+        });
+        var reverseInputRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
+        var reverseBox = new TextBox { Margin = new Thickness(0, 0, 8, 0), MinWidth = 200 };
+        var reverseAddButton = new Button { Content = _text.Get("Dict.Add"), Width = 90 };
+        reverseAddButton.Click += (_, _) =>
+        {
+            var word = reverseBox.Text.Trim();
+            if (string.IsNullOrWhiteSpace(word))
+            {
+                return;
+            }
+
+            if (!_settings.ReverseDictionary.Contains(word))
+            {
+                _settings.ReverseDictionary.Add(word);
+                RefreshReverseList();
+                Save();
+            }
+
+            reverseBox.Text = string.Empty;
+        };
+        reverseInputRow.Children.Add(reverseBox);
+        reverseInputRow.Children.Add(reverseAddButton);
+        panel.Children.Add(reverseInputRow);
+
+        _reverseList = new ListView { Height = 100, Margin = new Thickness(0, 6, 0, 0) };
+        RefreshReverseList();
+        panel.Children.Add(_reverseList);
+
+        var reverseRemoveButton = new Button { Content = _text.Get("Dict.Remove"), Margin = new Thickness(0, 4, 0, 0) };
+        reverseRemoveButton.Click += (_, _) =>
+        {
+            if (_reverseList.SelectedItem is string word)
+            {
+                _settings.ReverseDictionary.Remove(word);
+                RefreshReverseList();
+                Save();
+            }
+        };
+        panel.Children.Add(reverseRemoveButton);
 
         return panel;
     }
 
-    /// <summary>向导式录音添加：弹窗输入词语 → 下一步 → 录音念词 → 完成 → 添加到语音词典。</summary>
-    private async Task RecordAndAddWordAsync()
+    /// <summary>开始录音（手动结束）：校验输入后启动不限时长的录音，由用户点「结束录音」停止。</summary>
+    private void StartVoiceRecording()
     {
+        var alias = _dictAliasBox!.Text.Trim();
+        var target = _dictTargetBox!.Text.Trim();
+        if (string.IsNullOrWhiteSpace(alias) || string.IsNullOrWhiteSpace(target))
+        {
+            _voiceStatus!.Text = _text.Get("Dict.InputRequired");
+            return;
+        }
+
+        if (_voiceCapture is not null)
+        {
+            return;
+        }
+
+        _voiceTempWav = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"baiyunge-voice-{Guid.NewGuid():N}.wav");
+        var capture = new AudioCaptureService();
+        _voiceCapture = capture;
+        _voiceRecordButton!.IsEnabled = false;
+        _voiceStopButton!.IsEnabled = true;
+        _voiceStatus!.Text = string.Format(_text.Get("Dict.Recording"), target);
+
+        // 后台录音（不限时长，静音不停止），由用户手动结束；异常时切回 UI 线程提示。
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await capture.StartAsync(
+                    _settings.MicDeviceId, _voiceTempWav, 0, 0,
+                    _settings.VadSensitivity, _settings.NoiseEnvironment, _settings.InputGainDb,
+                    _settings.CalibratedThresholdDb, CancellationToken.None);
+            }
+            catch (Exception exception)
+            {
+                Dispatcher.Invoke(() => OnVoiceCaptureFailed(exception.Message));
+            }
+        });
+    }
+
+    /// <summary>结束录音：停止并提取 MFCC，保存模板并添加/更新词典词。</summary>
+    private async Task StopVoiceRecordingAsync()
+    {
+        var capture = _voiceCapture;
+        if (capture is null)
+        {
+            return;
+        }
+
+        _voiceCapture = null;
+        _voiceStopButton!.IsEnabled = false;
+        _voiceRecordButton!.IsEnabled = true;
+        _voiceStatus!.Text = _text.Get("Dict.Processing");
+
         try
         {
-            var (alias, target) = PromptWordInput();
-            if (string.IsNullOrWhiteSpace(alias) || string.IsNullOrWhiteSpace(target))
+            await capture.StopAsync();
+            capture.Dispose();
+
+            if (string.IsNullOrEmpty(_voiceTempWav) || !System.IO.File.Exists(_voiceTempWav))
             {
+                _voiceStatus.Text = _text.Get("Dict.RecordFailed");
                 return;
             }
 
-            var mfcc = await RecordWordAsync(target);
-            if (mfcc is null)
+            var samples = MfccExtractor.ReadWav(_voiceTempWav);
+            var mfcc = MfccExtractor.Extract(samples);
+            if (mfcc.Length == 0)
             {
+                _voiceStatus.Text = _text.Get("Dict.RecordFailed");
                 return;
             }
 
-            var entry = new DictionaryEntry { Alias = alias, Target = target };
-            var templatePath = GetVoiceTemplatePath(entry);
-            VoiceTemplateStore.Save(templatePath, mfcc);
-            entry = entry with { VoicePath = templatePath };
-
-            _settings.Dictionary.Add(entry);
-            Save();
-            RefreshDictList();
-            MessageBox.Show(this, _text.Get("Dict.RecordDone"),
-                _text.Get("Dict.RecordAdd"), MessageBoxButton.OK, MessageBoxImage.Information);
+            SaveVoiceTemplate(mfcc);
         }
         catch (Exception exception)
         {
-            MessageBox.Show(this, exception.Message,
-                _text.Get("Dict.RecordAdd"), MessageBoxButton.OK, MessageBoxImage.Warning);
-        }
-    }
-
-    /// <summary>弹窗输入词语（别名 + 目标词），取消返回空。</summary>
-    private (string? Alias, string? Target) PromptWordInput()
-    {
-        var result = (Alias: (string?)null, Target: (string?)null);
-        var window = new Window
-        {
-            Title = _text.Get("Dict.RecordAdd"),
-            Width = 440,
-            Height = 300,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            Owner = this,
-            ResizeMode = ResizeMode.NoResize,
-            WindowStyle = WindowStyle.ToolWindow
-        };
-
-        var panel = new StackPanel { Margin = new Thickness(20) };
-        panel.Children.Add(Label(_text.Get("Dict.Alias")));
-        var aliasBox = new TextBox { Margin = new Thickness(0, 6, 0, 0), FontSize = 16, MinHeight = 34 };
-        panel.Children.Add(aliasBox);
-        panel.Children.Add(Label(_text.Get("Dict.Target")));
-        var targetBox = new TextBox { Margin = new Thickness(0, 6, 0, 0), FontSize = 16, MinHeight = 34 };
-        panel.Children.Add(targetBox);
-
-        var buttons = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            HorizontalAlignment = HorizontalAlignment.Right,
-            Margin = new Thickness(0, 20, 0, 0)
-        };
-        var cancelButton = new Button { Content = _text.Get("Update.Cancel"), Width = 100, Margin = new Thickness(0, 0, 8, 0) };
-        var nextButton = new Button { Content = _text.Get("Dict.Next"), Width = 110 };
-        cancelButton.Click += (_, _) => window.Close();
-        nextButton.Click += (_, _) =>
-        {
-            result = (aliasBox.Text.Trim(), targetBox.Text.Trim());
-            window.Close();
-        };
-        buttons.Children.Add(cancelButton);
-        buttons.Children.Add(nextButton);
-        panel.Children.Add(buttons);
-
-        window.Content = panel;
-        window.ShowDialog();
-        return result;
-    }
-
-    /// <summary>录音念词（向导第 2 步）：显示「开始录音」按钮，用户点击后录音并提取 MFCC，失败返回 null。</summary>
-    private async Task<double[][]?> RecordWordAsync(string target)
-    {
-        var tempWav = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"baiyunge-voice-{Guid.NewGuid():N}.wav");
-        using var capture = new AudioCaptureService();
-        try
-        {
-            var tcs = new TaskCompletionSource<double[][]?>();
-            var window = new Window
-            {
-                Title = _text.Get("Dict.RecordAdd"),
-                Width = 380,
-                Height = 240,
-                WindowStartupLocation = WindowStartupLocation.CenterScreen,
-                ResizeMode = ResizeMode.NoResize,
-                Topmost = true,
-                WindowStyle = WindowStyle.ToolWindow,
-                ShowInTaskbar = false
-            };
-
-            var panel = new StackPanel { Margin = new Thickness(24) };
-            panel.Children.Add(new TextBlock
-            {
-                Text = string.Format(_text.Get("Dict.RecordPrompt"), target),
-                TextWrapping = TextWrapping.Wrap,
-                FontSize = 14,
-                TextAlignment = TextAlignment.Center
-            });
-
-            var statusText = new TextBlock
-            {
-                Text = string.Empty,
-                FontSize = 13,
-                TextAlignment = TextAlignment.Center,
-                Margin = new Thickness(0, 12, 0, 0)
-            };
-            panel.Children.Add(statusText);
-
-            var startButton = new Button
-            {
-                Content = _text.Get("Dict.StartRecord"),
-                Width = 150,
-                FontSize = 14,
-                MinHeight = 34,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                Margin = new Thickness(0, 16, 0, 0)
-            };
-            startButton.Click += async (_, _) =>
-            {
-                startButton.IsEnabled = false;
-                statusText.Text = _text.Get("Dict.RecordingNow");
-                try
-                {
-                    await capture.StartAsync(
-                        _settings.MicDeviceId, tempWav, 2, 0,
-                        _settings.VadSensitivity, _settings.NoiseEnvironment, _settings.InputGainDb,
-                        _settings.CalibratedThresholdDb, CancellationToken.None);
-
-                    var samples = MfccExtractor.ReadWav(tempWav);
-                    var mfcc = MfccExtractor.Extract(samples);
-                    tcs.TrySetResult(mfcc.Length == 0 ? null : mfcc);
-                }
-                catch (Exception exception)
-                {
-                    MessageBox.Show(this, exception.Message,
-                        _text.Get("Dict.RecordAdd"), MessageBoxButton.OK, MessageBoxImage.Warning);
-                    tcs.TrySetResult(null);
-                }
-
-                window.Close();
-            };
-            panel.Children.Add(startButton);
-
-            window.Content = panel;
-            window.ShowDialog();
-
-            return await tcs.Task;
+            _voiceStatus!.Text = exception.Message;
         }
         finally
         {
             try
             {
-                if (System.IO.File.Exists(tempWav))
+                if (_voiceTempWav is not null && System.IO.File.Exists(_voiceTempWav))
                 {
-                    System.IO.File.Delete(tempWav);
+                    System.IO.File.Delete(_voiceTempWav);
                 }
             }
             catch
             {
             }
+
+            _voiceTempWav = null;
+        }
+    }
+
+    /// <summary>录音异常结束（设备停止等）：恢复按钮状态并提示。</summary>
+    private void OnVoiceCaptureFailed(string message)
+    {
+        _voiceCapture?.Dispose();
+        _voiceCapture = null;
+        _voiceRecordButton!.IsEnabled = true;
+        _voiceStopButton!.IsEnabled = false;
+        _voiceStatus!.Text = message;
+    }
+
+    /// <summary>保存录音模板：新增或更新（编辑模式）词典词。</summary>
+    private void SaveVoiceTemplate(double[][] mfcc)
+    {
+        var alias = _dictAliasBox!.Text.Trim();
+        var target = _dictTargetBox!.Text.Trim();
+
+        var entry = new DictionaryEntry { Alias = alias, Target = target };
+        var templatePath = GetVoiceTemplatePath(entry);
+        VoiceTemplateStore.Save(templatePath, mfcc);
+        entry = entry with { VoicePath = templatePath };
+
+        if (_editingEntry is not null)
+        {
+            var index = _settings.Dictionary.IndexOf(_editingEntry);
+            if (index >= 0)
+            {
+                // 别名/目标词变化时删除旧模板（路径按 alias|target 哈希，变了则新路径不同）。
+                if (!string.Equals(_editingEntry.Target, target, StringComparison.Ordinal) ||
+                    !string.Equals(_editingEntry.Alias, alias, StringComparison.Ordinal))
+                {
+                    DeleteVoiceTemplate(_editingEntry.VoicePath);
+                }
+
+                _settings.Dictionary[index] = entry;
+            }
+
+            _editingEntry = null;
+        }
+        else
+        {
+            _settings.Dictionary.Add(entry);
+        }
+
+        _dictAliasBox.Text = string.Empty;
+        _dictTargetBox.Text = string.Empty;
+        _voiceStatus!.Text = _text.Get("Dict.RecordDone");
+        Save();
+        RefreshDictList();
+    }
+
+    /// <summary>编辑选中词：填充输入框进入编辑模式，重新录音后更新该词。</summary>
+    private void BeginEditSelected()
+    {
+        if (_dictList!.SelectedItem is not DictionaryEntry entry)
+        {
+            _voiceStatus!.Text = _text.Get("Dict.SelectFirst");
+            return;
+        }
+
+        _editingEntry = entry;
+        _dictAliasBox!.Text = entry.Alias;
+        _dictTargetBox!.Text = entry.Target;
+        _voiceStatus!.Text = string.Format(_text.Get("Dict.Editing"), entry.Target);
+    }
+
+    /// <summary>删除词的录音模板文件（若存在）。</summary>
+    private static void DeleteVoiceTemplate(string? voicePath)
+    {
+        if (!string.IsNullOrEmpty(voicePath) && System.IO.File.Exists(voicePath))
+        {
+            try
+            {
+                System.IO.File.Delete(voicePath);
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    /// <summary>刷新反向词典列表。</summary>
+    private void RefreshReverseList()
+    {
+        if (_reverseList is not null)
+        {
+            _reverseList.ItemsSource = null;
+            _reverseList.ItemsSource = _settings.ReverseDictionary;
         }
     }
 

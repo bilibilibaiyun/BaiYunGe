@@ -59,4 +59,23 @@ public sealed class DictionaryProcessor
 
         return result;
     }
+
+    /// <summary>移除反向词典（禁止词）：识别文本中包含的黑名单词一律删除（先长后短避免子串残留）。</summary>
+    public string RemoveForbiddenWords(string text, IReadOnlyList<string> reverseDictionary, bool enabled)
+    {
+        if (!enabled || string.IsNullOrEmpty(text) || reverseDictionary.Count == 0)
+        {
+            return text;
+        }
+
+        var result = text;
+        foreach (var word in reverseDictionary
+                     .Where(w => !string.IsNullOrWhiteSpace(w))
+                     .OrderByDescending(w => w.Length))
+        {
+            result = result.Replace(word.Trim(), string.Empty, StringComparison.OrdinalIgnoreCase);
+        }
+
+        return result;
+    }
 }

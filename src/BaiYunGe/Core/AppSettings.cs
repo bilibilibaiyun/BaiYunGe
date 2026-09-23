@@ -70,6 +70,9 @@ public sealed class AppSettings
 
     public List<DictionaryEntry> Dictionary { get; set; } = new();
 
+    /// <summary>反向词典（禁止词黑名单）：转录结果中包含这些词时，一律移除。</summary>
+    public List<string> ReverseDictionary { get; set; } = new();
+
     public string ModelDirectory { get; set; } = string.Empty;
 
     public string ModelQuant { get; set; } = "Q8_0";
@@ -111,6 +114,7 @@ public sealed class AppSettings
             OutputMethod = OutputMethod,
             DictionaryEnabled = DictionaryEnabled,
             Dictionary = Dictionary.Select(e => new DictionaryEntry { Alias = e.Alias, Target = e.Target, VoicePath = e.VoicePath }).ToList(),
+            ReverseDictionary = new List<string>(ReverseDictionary),
             ModelDirectory = ModelDirectory,
             ModelQuant = ModelQuant,
             ServerPort = ServerPort,

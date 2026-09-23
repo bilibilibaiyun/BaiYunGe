@@ -294,10 +294,13 @@ public sealed class RecognitionPipeline : IDisposable
             var parsed = _parser.Parse(rawText);
             // 词典列表可能在 UI 线程被增删：枚举前先快照，避免跨线程 Collection modified。
             var dictionarySnapshot = settings.Dictionary.ToList();
+            var reverseSnapshot = settings.ReverseDictionary.ToList();
             var text = _dictionary.ReplaceAliases(parsed.Text, dictionarySnapshot, settings.DictionaryEnabled);
             // 谐音/形近字纠正：识别结果与词典词仅差 1 字时纠正为目标词；若该词有录音模板，
             // 用声纹比对（MFCC+DTW）确认用户真的念了这个词，既纠谐音又防幻觉。
             text = CorrectHomophone(text, dictionarySnapshot, settings.DictionaryEnabled, captureResult.WavPath);
+            // 反向词典（禁止词）：转录结果中的黑名单词一律移除。
+            text = _dictionary.RemoveForbiddenWords(text, reverseSnapshot, settings.DictionaryEnabled);
 
             // 有效性检测：转写结果为空/纯标点，或「词典 echo + 接近噪声地板」时视为幻觉，不键入。
             // 用相对噪声地板的余量判断「太小声/静音」，不受输入增益影响（增益会同时抬升峰值与噪声地板）。
