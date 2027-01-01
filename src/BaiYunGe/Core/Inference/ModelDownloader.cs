@@ -25,6 +25,12 @@ public sealed class ModelDownloader : IDisposable
 {
     private const int MaxAttemptsPerSource = 3;
 
+    // 下载地址钉在上游仓库的固定 commit（而非 main）：上游重新上传过模型文件，main 上的
+    // 大小/SHA 已变化，会导致校验失败；钉住 commit 后文件与下方校验值恒定一致，且支持断点续传。
+    private const string PinnedCommit = "36a678687ba7d07a74ca70ccb0e36902e005fb80";
+
+    private const string RepoBase = "ggml-org/Qwen3-ASR-1.7B-GGUF/resolve/" + PinnedCommit + "/";
+
     private static readonly IReadOnlyList<ModelFileManifest> Manifest = new[]
     {
         new ModelFileManifest(
@@ -33,8 +39,8 @@ public sealed class ModelDownloader : IDisposable
             "58E22D0532D4EACAF034CFAC17A6FED159F37C41390C710186783BE439D1FC57",
             new[]
             {
-                "https://hf-mirror.com/ggml-org/Qwen3-ASR-1.7B-GGUF/resolve/main/Qwen3-ASR-1.7B-Q8_0.gguf",
-                "https://huggingface.co/ggml-org/Qwen3-ASR-1.7B-GGUF/resolve/main/Qwen3-ASR-1.7B-Q8_0.gguf"
+                "https://hf-mirror.com/" + RepoBase + "Qwen3-ASR-1.7B-Q8_0.gguf",
+                "https://huggingface.co/" + RepoBase + "Qwen3-ASR-1.7B-Q8_0.gguf"
             }),
         new ModelFileManifest(
             "mmproj-Qwen3-ASR-1.7B-Q8_0.gguf",
@@ -42,8 +48,8 @@ public sealed class ModelDownloader : IDisposable
             "46C1D533AF3F354CEB37CE855DBCEFF7DA7FA7CF1E6A523DF3B13440BD164C0D",
             new[]
             {
-                "https://hf-mirror.com/ggml-org/Qwen3-ASR-1.7B-GGUF/resolve/main/mmproj-Qwen3-ASR-1.7B-Q8_0.gguf",
-                "https://huggingface.co/ggml-org/Qwen3-ASR-1.7B-GGUF/resolve/main/mmproj-Qwen3-ASR-1.7B-Q8_0.gguf"
+                "https://hf-mirror.com/" + RepoBase + "mmproj-Qwen3-ASR-1.7B-Q8_0.gguf",
+                "https://huggingface.co/" + RepoBase + "mmproj-Qwen3-ASR-1.7B-Q8_0.gguf"
             })
     };
 
@@ -118,7 +124,10 @@ public sealed class ModelDownloader : IDisposable
         CancellationToken cancellationToken)
     {
         var finalPath = Path.Combine(directory, file.Name);
-        var partialPath = finalPath + ".part";
+        // .part 文件名带 commit 短哈希：上游重传/换源后，旧地址残留的 .part 不会被错误续传
+        // （旧前半段 + 新后半段会拼成损坏文件），并顺手清理旧命名的残留文件。
+        var partialPath = finalPath + "." + PinnedCommit[..8] + ".part";
+        TryDeleteFile(finalPath + ".part");
 
         // 已完整安装：跳过。
         if (File.Exists(finalPath) &&
@@ -365,6 +374,21 @@ public sealed class ModelDownloader : IDisposable
     {
         progress?.Report(new ModelDownloadProgress(fileName, received, total, source, null));
         ProgressChanged?.Invoke(this, new ModelDownloadProgress(fileName, received, total, source, null));
+    }
+
+    /// <summary>删除残留文件；被占用等删除失败时忽略（残留文件不会被使用，只是暂时占空间）。</summary>
+    private static void TryDeleteFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+        }
     }
 
     public void Dispose()
